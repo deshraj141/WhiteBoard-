@@ -1,29 +1,26 @@
-// In-memory room state. Resets when the server restarts.
 const rooms = {};
-
+const roomChatMessages = {};
+const privateMessages = {};
 const broadcastRoomState = (io, roomId) => {
   const room = rooms[roomId];
   if (!room) return;
 
-  // Map participants ensuring each has correct data - create a deep copy to prevent mutations
   const participants = Object.entries(room.participants).map(
     ([id, participant]) => {
-      // Create a copy of participant data to prevent any mutations
       const participantCopy = {
         name: String(participant.name || ''),
         role: String(participant.role || ''),
         canDraw: Boolean(participant.canDraw !== undefined ? participant.canDraw : true),
       };
-      
-      // Ensure we're using the exact data from the participant object
+
       const participantData = {
-        id: String(id), // Ensure ID is string
-        name: participantCopy.name, // Use copied name
-        role: participantCopy.role, // Use copied role
-        canDraw: participantCopy.canDraw, // Use copied canDraw
+        id: String(id),
+        name: participantCopy.name,
+        role: participantCopy.role,
+        canDraw: participantCopy.canDraw,
         isOwner: room.owner === id,
       };
-      
+
       return participantData;
     }
   );
@@ -38,18 +35,16 @@ module.exports = (io) => {
     console.log("User connected:", socket.id);
 
     socket.on("create-room", ({ roomId, name, role }) => {
-      // Ensure name and role are strings
       const ownerName = String(name || '');
       const ownerRole = String(role || '');
-      
-      // Create room with owner data - this data should NEVER be overwritten
+
       rooms[roomId] = {
         owner: socket.id,
         participants: {
-          [socket.id]: { 
-            name: ownerName,  // Owner's name - immutable
-            role: ownerRole,  // Owner's role - immutable
-            canDraw: true     // Owner can always draw
+          [socket.id]: {
+            name: ownerName,
+            role: ownerRole,
+            canDraw: true
           },
         },
       };
@@ -57,6 +52,9 @@ module.exports = (io) => {
       socket.join(roomId);
       console.log(`Room ${roomId} created by ${socket.id} (${ownerName}, ${ownerRole})`);
       console.log(`Room participants after creation:`, Object.entries(rooms[roomId].participants).map(([id, p]) => `${p.name} (${id})`));
+
+      roomChatMessages[roomId] = [];
+
       broadcastRoomState(io, roomId);
     });
 
@@ -68,40 +66,41 @@ module.exports = (io) => {
       }
 
       socket.join(roomId);
-      
-      // CRITICAL: Never allow overwriting owner's data
-      // If this socket.id is the owner, preserve their original data completely
+
       if (room.owner === socket.id) {
         const ownerParticipant = room.participants[room.owner];
         if (ownerParticipant) {
-          // Owner is already in room - NEVER update their data, just broadcast current state
           console.log(`Owner ${socket.id} (${ownerParticipant.name}) already in room ${roomId}, preserving original data`);
           broadcastRoomState(io, roomId);
           return;
         }
       }
-      
-      // Check if this socket.id already exists in the room (non-owner)
+
       const existingParticipant = room.participants[socket.id];
-      
+
       if (existingParticipant) {
-        // User already in room - DO NOT update ANYTHING, just preserve everything as-is
-        // This prevents overwriting participant data when someone reconnects or joins again
         console.log(`User ${socket.id} already in room ${roomId}, preserving all data (name: ${existingParticipant.name}, role: ${existingParticipant.role}, canDraw: ${existingParticipant.canDraw})`);
         broadcastRoomState(io, roomId);
         return;
       }
-      
-      // New user joining - always start with canDraw: true
-      // Use the exact name and role provided - don't try to match by name
-      room.participants[socket.id] = { 
-        name: String(name || ''),  // Ensure it's a string, never undefined
-        role: String(role || ''),  // Ensure it's a string, never undefined
-        canDraw: true  // Always true for new users
+
+      room.participants[socket.id] = {
+        name: String(name || ''),
+        role: String(role || ''),
+        canDraw: true
       };
-      
+
       console.log(`New user ${socket.id} (${name}, ${role}) joined room ${roomId} with canDraw: true`);
       console.log(`Room ${roomId} participants before broadcast:`, Object.entries(room.participants).map(([id, p]) => `${p.name} (${id})`));
+
+      if (!roomChatMessages[roomId]) {
+        roomChatMessages[roomId] = [];
+      }
+
+      socket.emit("chat-history", roomChatMessages[roomId]);
+
+      io.to(roomId).emit("user-joined", { userId: socket.id, name: name });
+
       broadcastRoomState(io, roomId);
     });
 
@@ -112,13 +111,11 @@ module.exports = (io) => {
       socket.leave(roomId);
       delete room.participants[socket.id];
 
-      // If owner leaves, transfer ownership to next participant
       if (room.owner === socket.id) {
         const remaining = Object.keys(room.participants);
         room.owner = remaining[0] || null;
       }
 
-      // Cleanup empty room
       if (!room.owner || Object.keys(room.participants).length === 0) {
         delete rooms[roomId];
         return;
@@ -187,8 +184,91 @@ module.exports = (io) => {
       console.log(`Board cleared in room ${roomId}`);
     });
 
+    socket.on("send-message", (messageData) => {
+      const { roomId, senderName, senderId, text, timestamp } = messageData;
+
+      const room = rooms[roomId];
+      if (!room || !room.participants[senderId]) {
+        console.log(`Message rejected - room or participant not found`, { roomId, senderId });
+        return;
+      }
+
+      const message = {
+        roomId,
+        senderName,
+        senderId,
+        text: text.substring(0, 500),
+        timestamp,
+      };
+
+      if (!roomChatMessages[roomId]) {
+        roomChatMessages[roomId] = [];
+      }
+      roomChatMessages[roomId].push(message);
+
+      if (roomChatMessages[roomId].length > 100) {
+        roomChatMessages[roomId].shift();
+      }
+
+      io.to(roomId).emit("receive-message", message);
+      console.log(`Message in room ${roomId} from ${senderName}: ${text.substring(0, 50)}...`);
+    });
+
+    socket.on("send-private-message", (messageData) => {
+      const { roomId, senderName, senderId, recipientId, recipientName, text, timestamp } = messageData;
+
+      const room = rooms[roomId];
+      if (!room || !room.participants[senderId] || !room.participants[recipientId]) {
+        console.log(`Private message rejected - room or participant not found`, { roomId, senderId, recipientId });
+        return;
+      }
+
+      const message = {
+        roomId,
+        senderName,
+        senderId,
+        recipientId,
+        recipientName,
+        text: text.substring(0, 500),
+        timestamp,
+      };
+
+      const chatKey = [senderId, recipientId].sort().join("-");
+
+      if (!privateMessages[roomId]) {
+        privateMessages[roomId] = {};
+      }
+
+      if (!privateMessages[roomId][chatKey]) {
+        privateMessages[roomId][chatKey] = [];
+      }
+      privateMessages[roomId][chatKey].push(message);
+
+      if (privateMessages[roomId][chatKey].length > 100) {
+        privateMessages[roomId][chatKey].shift();
+      }
+
+      io.to(recipientId).emit("receive-private-message", message);
+      socket.emit("receive-private-message", message);
+
+      console.log(`Private message in room ${roomId} from ${senderName} to ${recipientName}: ${text.substring(0, 50)}...`);
+    });
+
+    socket.on("get-private-chat-history", ({ roomId, targetId }) => {
+      const chatKey = [socket.id, targetId].sort().join("-");
+
+      if (!privateMessages[roomId] || !privateMessages[roomId][chatKey]) {
+        socket.emit("private-chat-history", { userId: targetId, messages: [] });
+        return;
+      }
+
+      socket.emit("private-chat-history", {
+        userId: targetId,
+        messages: privateMessages[roomId][chatKey],
+      });
+    });
+
     socket.on("disconnecting", () => {
-      // Remove user from any rooms they were part of
       for (const roomId of socket.rooms) {
         if (roomId === socket.id) continue;
         const room = rooms[roomId];
@@ -206,6 +286,67 @@ module.exports = (io) => {
           broadcastRoomState(io, roomId);
         }
       }
+    });
+
+    socket.on("offer", ({ to, offer, roomId, from }) => {
+      const room = rooms[roomId];
+      if (!room || !room.participants[from] || !room.participants[to]) {
+        console.log("Offer rejected - room or participant not found");
+        return;
+      }
+
+      io.to(to).emit("offer", { from, offer });
+      console.log(`Offer from ${from} to ${to} in room ${roomId}`);
+    });
+
+    socket.on("answer", ({ to, answer, roomId, from }) => {
+      const room = rooms[roomId];
+      if (!room || !room.participants[from] || !room.participants[to]) {
+        console.log("Answer rejected - room or participant not found");
+        return;
+      }
+
+      io.to(to).emit("answer", { from, answer });
+      console.log(`Answer from ${from} to ${to} in room ${roomId}`);
+    });
+
+    socket.on("ice-candidate", ({ to, candidate, roomId }) => {
+      const room = rooms[roomId];
+      if (!room || !room.participants[socket.id] || !room.participants[to]) {
+        console.log("ICE candidate rejected - room or participant not found");
+        return;
+      }
+
+      io.to(to).emit("ice-candidate", { from: socket.id, candidate });
+      console.log(`ICE candidate from ${socket.id} to ${to} in room ${roomId}`);
+    });
+
+    socket.on("media-state-change", ({ roomId, userId, userName, audioOn, videoOn, screenSharing }) => {
+      const room = rooms[roomId];
+      if (!room || !room.participants[userId]) {
+        console.log("Media state change rejected - room or participant not found");
+        return;
+      }
+
+      io.to(roomId).emit("media-state-change", {
+        userId,
+        userName,
+        audioOn,
+        videoOn,
+        screenSharing,
+      });
+
+      console.log(`Media state changed for ${userName} in room ${roomId}: audio=${audioOn}, video=${videoOn}, screen=${screenSharing}`);
+    });
+
+    socket.on("user-joined", ({ roomId }) => {
+      const room = rooms[roomId];
+      if (!room || !room.participants[socket.id]) {
+        return;
+      }
+
+      socket.to(roomId).emit("user-joined", { userId: socket.id });
+      console.log(`User ${socket.id} joined for WebRTC in room ${roomId}`);
     });
   });
 };

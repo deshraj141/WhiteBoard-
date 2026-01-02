@@ -2,6 +2,10 @@ import { useEffect, useMemo, useState, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { socket } from "../socket";
 import Whiteboard from "../components/Whiteboard";
+import UnifiedChat from "../components/UnifiedChat";
+import MediaControls from "../components/MediaControls";
+import VideoCall from "../components/VideoCall";
+import { MediaProvider } from "../contexts/MediaContext";
 
 const generateRoomId = () =>
   Math.random().toString(36).substring(2, 8).toUpperCase();
@@ -92,23 +96,43 @@ export default function Board() {
   }, [navigate]);
 
   const createRoom = () => {
-    const id = generateRoomId();
-    setRoomId(id);
-    setIsCreating(true);
-    socket.emit("create-room", {
-      roomId: id,
-      name: userNameRef.current,
-      role: userRoleRef.current,
-    });
+    (async () => {
+      const id = generateRoomId();
+      setRoomId(id);
+      setIsCreating(true);
+
+      // Ensure socket is connected before emitting
+      await new Promise((resolve) => {
+        if (socket.connected) return resolve();
+        socket.once("connect", resolve);
+        socket.connect();
+      });
+
+      socket.emit("create-room", {
+        roomId: id,
+        name: userNameRef.current,
+        role: userRoleRef.current,
+      });
+    })();
   };
 
   const joinRoom = () => {
     if (!roomId.trim()) return;
-    socket.emit("join-room", {
-      roomId: roomId.trim(),
-      name: userNameRef.current,
-      role: userRoleRef.current,
-    });
+
+    (async () => {
+      // Ensure socket is connected before joining
+      await new Promise((resolve) => {
+        if (socket.connected) return resolve();
+        socket.once("connect", resolve);
+        socket.connect();
+      });
+
+      socket.emit("join-room", {
+        roomId: roomId.trim(),
+        name: userNameRef.current,
+        role: userRoleRef.current,
+      });
+    })();
   };
 
   const leaveRoom = () => {
@@ -222,72 +246,143 @@ export default function Board() {
             )}
           </div>
         ) : (
-          <div className="grid lg:grid-cols-4 gap-6">
-            {/* Participants */}
-            <aside className="lg:col-span-1 bg-white/90 backdrop-blur-xl p-6 rounded-2xl shadow-xl space-y-4">
-              <h3 className="font-bold text-gray-900">
-                Participants ({participants.length})
-              </h3>
+          <MediaProvider>
+            <div className="space-y-6">
+              {/* Main Workspace */}
+              <div className="grid lg:grid-cols-5 gap-6">
+                {/* Video Call Panel */}
+                <div className="lg:col-span-3 bg-gradient-to-br from-gray-900 to-gray-800 rounded-2xl shadow-2xl border border-gray-700 overflow-hidden">
+                  <div className="p-4 border-b border-gray-700 flex items-center justify-between">
+                    <h3 className="font-bold text-white flex items-center gap-2">
+                      <span className="w-3 h-3 bg-red-500 rounded-full animate-pulse"></span>
+                      Live Video
+                    </h3>
+                    <span className="text-sm text-gray-400">
+                      {participants.length} participant
+                      {participants.length !== 1 ? "s" : ""}
+                    </span>
+                  </div>
+                  <div className="p-4 min-h-96">
+                    <VideoCall
+                      roomId={roomId}
+                      userName={userName}
+                      userId={myId}
+                      participants={participants}
+                    />
+                  </div>
+                </div>
 
-              {participants.map((p) => (
-                <div
-                  key={p.id}
-                  className="flex justify-between items-center px-4 py-3 rounded-xl bg-white border shadow-sm"
-                >
-                  <div>
-                    <p className="font-semibold">{p.name}</p>
-                    <p className="text-sm text-gray-500">{p.role}</p>
+                {/* Participants Sidebar */}
+                <aside className="lg:col-span-2 bg-white/95 backdrop-blur-xl p-6 rounded-2xl shadow-xl space-y-4">
+                  <div className="flex items-center justify-between">
+                    <h3 className="font-bold text-gray-900 text-lg">
+                      👥 Participants
+                    </h3>
+                    <span className="px-3 py-1 bg-indigo-100 text-indigo-700 text-sm font-bold rounded-full">
+                      {participants.length}
+                    </span>
                   </div>
 
-                  {isOwner && p.id !== myId && (
-                    <button
-                      onClick={() =>
-                        togglePermission(p.id, !p.canDraw)
-                      }
-                      className={`px-3 py-2 rounded-xl text-sm font-medium ${
-                        p.canDraw
-                          ? "bg-red-100 text-red-700"
-                          : "bg-green-100 text-green-700"
-                      }`}
-                    >
-                      {p.canDraw ? "Disable" : "Enable"}
-                    </button>
-                  )}
-                </div>
-              ))}
-            </aside>
+                  <div className="space-y-3 max-h-96 overflow-y-auto">
+                    {participants.map((p) => (
+                      <div
+                        key={p.id}
+                        className="flex justify-between items-center px-4 py-3 rounded-xl bg-gradient-to-r from-gray-50 to-gray-100 border border-gray-200 shadow-sm hover:shadow-md transition"
+                      >
+                        <div className="flex-1">
+                          <p className="font-semibold text-gray-900">
+                            {p.name}
+                          </p>
+                          <div className="flex items-center gap-2 text-xs text-gray-600 mt-1">
+                            <span
+                              className={`px-2 py-1 rounded-full text-xs font-medium ${
+                                p.role === "teacher"
+                                  ? "bg-blue-100 text-blue-700"
+                                  : "bg-green-100 text-green-700"
+                              }`}
+                            >
+                              {p.role === "teacher"
+                                ? "👨‍🏫 Teacher"
+                                : "👨‍🎓 Student"}
+                            </span>
+                            {p.id === myId && (
+                              <span className="bg-purple-100 text-purple-700 px-2 py-1 rounded-full">
+                                You
+                              </span>
+                            )}
+                          </div>
+                        </div>
 
-            {/* Board */}
-            <section className="lg:col-span-3 bg-white/95 backdrop-blur-xl p-6 rounded-2xl shadow-[0_25px_60px_rgba(0,0,0,0.18)]">
-              <div className="flex justify-between mb-4">
-                <span className="font-bold text-indigo-600">
-                  Room ID: {roomId}
-                </span>
-                <div className="flex gap-3">
-                  {isOwner && (
-                    <button
-                      onClick={clearBoard}
-                      className="px-4 py-2 rounded-xl bg-orange-600 text-white font-semibold"
-                    >
-                      Clear
-                    </button>
-                  )}
-                  <button
-                    onClick={leaveRoom}
-                    className="px-4 py-2 rounded-xl bg-gray-200 font-semibold"
-                  >
-                    Leave
-                  </button>
-                </div>
+                        {isOwner && p.id !== myId && (
+                          <button
+                            onClick={() => togglePermission(p.id, !p.canDraw)}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                              p.canDraw
+                                ? "bg-red-100 text-red-700 hover:bg-red-200"
+                                : "bg-green-100 text-green-700 hover:bg-green-200"
+                            }`}
+                          >
+                            {p.canDraw ? "🚫" : "✅"}
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </aside>
               </div>
 
-              <Whiteboard
+              {/* Whiteboard Section */}
+              <section className="bg-white/95 backdrop-blur-xl p-6 rounded-2xl shadow-[0_25px_60px_rgba(0,0,0,0.18)]">
+                <div className="flex justify-between items-center mb-6">
+                  <div className="flex items-center gap-4">
+                    <h2 className="text-2xl font-bold text-gray-900">
+                      📊 Whiteboard
+                    </h2>
+                    <span className="px-4 py-2 rounded-full bg-indigo-100 text-indigo-700 font-mono font-bold">
+                      {roomId}
+                    </span>
+                  </div>
+                  <div className="flex gap-3">
+                    {isOwner && (
+                      <button
+                        onClick={clearBoard}
+                        className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-orange-500 to-orange-600 text-white font-bold shadow-lg hover:shadow-xl hover:-translate-y-0.5 transition"
+                      >
+                        🗑️ Clear Board
+                      </button>
+                    )}
+                    <button
+                      onClick={leaveRoom}
+                      className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-red-500 to-red-600 text-white font-bold shadow-lg hover:shadow-xl hover:-translate-y-0.5 transition"
+                    >
+                      👋 Leave
+                    </button>
+                  </div>
+                </div>
+
+                <Whiteboard roomId={roomId} name={userName} canDraw={canDraw} />
+              </section>
+
+              {/* Chat Component */}
+              <section className="bg-white/95 backdrop-blur-xl p-6 rounded-2xl shadow-xl">
+                <h3 className="text-xl font-bold text-gray-900 mb-4">
+                  💬 Chat
+                </h3>
+                <UnifiedChat
+                  roomId={roomId}
+                  userName={userName}
+                  participants={participants}
+                />
+              </section>
+
+              {/* Media Controls - Floating */}
+              <MediaControls
                 roomId={roomId}
-                name={userName}
-                canDraw={canDraw}
+                userName={userName}
+                userId={myId}
               />
-            </section>
-          </div>
+            </div>
+          </MediaProvider>
         )}
       </main>
     </div>

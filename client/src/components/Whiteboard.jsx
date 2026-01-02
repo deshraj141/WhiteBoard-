@@ -3,8 +3,6 @@ import { socket } from "../socket";
 
 const DEFAULT_COLOR = "#111827";
 const DEFAULT_WIDTH = 2;
-
-// Available tools: freehand pen, eraser, rectangle, straight line, circle, text
 const TOOLS = ["pen", "eraser", "rect", "line", "circle", "text"];
 
 export default function Whiteboard({ name, roomId, canDraw }) {
@@ -12,7 +10,7 @@ export default function Whiteboard({ name, roomId, canDraw }) {
   const [drawing, setDrawing] = useState(false);
   const [color, setColor] = useState(DEFAULT_COLOR);
   const [lineWidth, setLineWidth] = useState(DEFAULT_WIDTH);
-  const [tool, setTool] = useState("pen"); // pen | eraser | rect | line | circle | text
+  const [tool, setTool] = useState("pen"); 
   const prevRef = useRef({});
   const shapeStartRef = useRef(null);
   const nameRef = useRef(name);

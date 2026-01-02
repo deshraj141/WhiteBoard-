@@ -33,3 +33,9 @@ socket.on("disconnect", (reason) => {
 socket.on("connect_error", (error) => {
   console.error("Socket connection error:", error);
 });
+
+// WebRTC signaling events - forward through socket
+export const setupWebRTCSignaling = () => {
+  // These events will be automatically handled by socket.io
+  // No additional setup needed
+};
